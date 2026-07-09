@@ -1,0 +1,57 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>KiCad Web Viewer</title>
+<link rel="stylesheet" href="css/style.css">
+</head>
+<body>
+  <header id="toolbar">
+    <button id="btn-open" title="Open file (.kicad_pcb)">📂 Open</button>
+    <input type="file" id="file-input" accept=".kicad_pcb" hidden>
+    <button id="btn-fit" title="Fit view (F)">⛶ Fit</button>
+    <button id="btn-single" title="Single layer mode: dim all other layers (S)">◧ Single layer</button>
+    <label class="chk"><input type="checkbox" id="chk-fills" checked> Copper fills</label>
+    <label class="chk"><input type="checkbox" id="chk-labels" checked> Pad/net names</label>
+    <span id="board-title"></span>
+    <span id="status"></span>
+  </header>
+
+  <main id="content">
+    <canvas id="view"></canvas>
+
+    <aside id="sidebar">
+      <div class="sidebar-title">Layers</div>
+      <div id="layer-list"></div>
+      <div class="sidebar-hint">
+        Click: active layer · double-click: solo<br>
+        Left click on board: net/part<br>
+        Drag (any button): pan<br>
+        Mouse wheel: zoom
+      </div>
+    </aside>
+
+    <div id="part-panel"></div>
+
+    <div id="drop-hint">
+      <div class="dh-inner">
+        <h2>KiCad Web Viewer</h2>
+        <p>Drop a <b>.kicad_pcb</b> file here<br>or load it via 📂 Open</p>
+        <p class="small">Embed fixed files: <code>?url=path/to/board.kicad_pcb</code></p>
+      </div>
+    </div>
+  </main>
+
+  <footer id="statusbar">
+    <span id="coords"></span>
+    <span id="zoom"></span>
+    <span id="netinfo"></span>
+  </footer>
+
+<script src="js/sexpr.js"></script>
+<script src="js/kicad_parser.js"></script>
+<script src="js/render.js"></script>
+<script src="js/main.js"></script>
+</body>
+</html>
