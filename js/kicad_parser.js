@@ -259,6 +259,8 @@ function parsePad(node, board) {
   const cham = sxChild(node, 'chamfer');
   if (cham) pad.chamfer = cham.slice(1);
   pad.net = board.netOf(node);
+  const opts = sxChild(node, 'options');
+  pad.anchor = opts ? sxValue(opts, 'anchor', 'circle') : 'circle';
   const prim = sxChild(node, 'primitives');
   if (prim) {
     pad.primitives = [];

@@ -1,20 +1,33 @@
-// UI wiring: toolbar, layer panel, mouse controls, part info panel, file loading.
+// UI wiring: toolbar, layer panel, mouse controls, part info panel,
+// PCB + schematic panes (side by side / picture-in-picture), cross-probing.
 'use strict';
 
 (function () {
-  const canvas = document.getElementById('view');
-  const renderer = new Renderer(canvas);
-
   const el = (id) => document.getElementById(id);
+  const canvas = el('view');
+  const schCanvas = el('sch-view');
+  const renderer = new Renderer(canvas);
+  const schRenderer = new SchRenderer(schCanvas);
+
   const layerList = el('layer-list');
   const partPanel = el('part-panel');
   const statusEl = el('status');
   const titleEl = el('board-title');
   const dropHint = el('drop-hint');
+  const schPane = el('sch-pane');
+  const splitter = el('splitter');
+  const btnSch = el('btn-schematic');
+
+  let schLoaded = false;
+  let schVisible = false;
+  let pipMode = false;
 
   // ---------- layer panel ----------
 
   function buildLayerPanel() {
+    // apply the global opacity slider to freshly loaded boards
+    const globalAlpha = el('alpha-all').value / 100;
+    for (const [, s] of renderer.layerState) s.alpha = globalAlpha;
     layerList.innerHTML = '';
     for (const name of renderer.contentLayers) {
       const st = renderer.layerState.get(name);
@@ -40,30 +53,13 @@
       label.className = 'lname';
       label.textContent = name;
 
-      const slider = document.createElement('input');
-      slider.type = 'range';
-      slider.min = 0; slider.max = 100; slider.value = Math.round(st.alpha * 100);
-      slider.className = 'alpha';
-      slider.title = 'Opacity (alpha)';
-      slider.addEventListener('input', () => {
-        st.alpha = slider.value / 100;
-        renderer.requestRender();
-      });
-      slider.addEventListener('pointerdown', (e) => e.stopPropagation());
-
       row.addEventListener('click', () => {
         renderer.activeLayer = name;
         layerList.querySelectorAll('.layer-row').forEach((r) => r.classList.toggle('active', r.dataset.layer === name));
         if (renderer.singleMode) renderer.requestRender();
       });
-      row.addEventListener('dblclick', () => {
-        // double click: solo this layer visibility
-        for (const [n, s] of renderer.layerState) s.visible = n === name || n === 'Edge.Cuts';
-        buildLayerPanel();
-        renderer.requestRender();
-      });
 
-      row.append(eye, swatch, label, slider);
+      row.append(eye, swatch, label);
       layerList.appendChild(row);
     }
   }
@@ -71,16 +67,21 @@
   // ---------- toolbar ----------
 
   el('btn-open').addEventListener('click', () => el('file-input').click());
-  el('file-input').addEventListener('change', (e) => {
-    if (e.target.files.length) loadFile(e.target.files[0]);
-  });
-  el('btn-fit').addEventListener('click', () => renderer.fit());
-  el('chk-fills').addEventListener('change', (e) => {
-    renderer.showFills = e.target.checked;
+  el('file-input').addEventListener('change', (e) => loadFiles(e.target.files));
+  el('btn-fit').addEventListener('click', () => { renderer.fit(); schRenderer.fit(); });
+  el('btn-fills').addEventListener('click', () => {
+    renderer.showFills = !renderer.showFills;
+    el('btn-fills').classList.toggle('toggled', renderer.showFills);
     renderer.requestRender();
   });
-  el('chk-labels').addEventListener('change', (e) => {
-    renderer.showLabels = e.target.checked;
+  el('btn-labels').addEventListener('click', () => {
+    renderer.showLabels = !renderer.showLabels;
+    el('btn-labels').classList.toggle('toggled', renderer.showLabels);
+    renderer.requestRender();
+  });
+  el('alpha-all').addEventListener('input', () => {
+    const a = el('alpha-all').value / 100;
+    for (const [, s] of renderer.layerState) s.alpha = a;
     renderer.requestRender();
   });
   el('btn-single').addEventListener('click', () => {
@@ -88,105 +89,219 @@
     el('btn-single').classList.toggle('toggled', renderer.singleMode);
     renderer.requestRender();
   });
+  btnSch.addEventListener('click', () => setSchVisible(!schVisible));
+  el('btn-sch-close').addEventListener('click', () => setSchVisible(false));
+  el('btn-pip').addEventListener('click', () => setPipMode(!pipMode));
 
-  // ---------- mouse controls ----------
+  function setSchVisible(v) {
+    schVisible = v && schLoaded;
+    schPane.classList.toggle('hidden', !schVisible);
+    splitter.classList.toggle('hidden', !schVisible || pipMode);
+    btnSch.classList.toggle('toggled', schVisible);
+    requestAnimationFrame(() => { schRenderer.fit(); renderer.fit(); });
+  }
 
-  canvas.addEventListener('contextmenu', (e) => e.preventDefault());
+  function setPipMode(v) {
+    pipMode = v;
+    schPane.classList.toggle('pip', pipMode);
+    splitter.classList.toggle('hidden', !schVisible || pipMode);
+    el('btn-pip').textContent = pipMode ? '⇤' : '⧉';
+    el('btn-pip').title = pipMode ? 'Dock side by side' : 'Undock (picture in picture)';
+    if (!pipMode) { schPane.style.left = ''; schPane.style.top = ''; schPane.style.width = ''; schPane.style.height = ''; }
+    requestAnimationFrame(() => { schRenderer.requestRender(); renderer.requestRender(); });
+  }
 
-  canvas.addEventListener('wheel', (e) => {
-    e.preventDefault();
-    const mult = e.deltaMode === 1 ? 16 : 1; // line mode
-    const factor = Math.pow(1.0022, -e.deltaY * mult);
-    renderer.zoomAt(e.offsetX, e.offsetY, factor);
-    updateStatus(e);
-  }, { passive: false });
-
-  // drag with any button pans; a left click without movement selects
-  let drag = null;
-
-  canvas.addEventListener('pointerdown', (e) => {
-    drag = { x: e.clientX, y: e.clientY, button: e.button, moved: false };
-    canvas.setPointerCapture(e.pointerId);
-    if (e.button !== 0) {
-      canvas.style.cursor = 'grabbing';
+  // splitter drag (side-by-side ratio)
+  (function () {
+    let dragging = false;
+    splitter.addEventListener('pointerdown', (e) => {
+      dragging = true;
+      splitter.setPointerCapture(e.pointerId);
       e.preventDefault();
-    }
-  });
+    });
+    splitter.addEventListener('pointermove', (e) => {
+      if (!dragging) return;
+      const content = el('content').getBoundingClientRect();
+      const ratio = Math.min(0.85, Math.max(0.15, 1 - (e.clientX - content.left) / content.width));
+      schPane.style.flexBasis = (ratio * 100).toFixed(1) + '%';
+    });
+    splitter.addEventListener('pointerup', () => { dragging = false; });
+  })();
 
-  canvas.addEventListener('pointermove', (e) => {
-    if (drag) {
-      if (!drag.moved && Math.hypot(e.clientX - drag.x, e.clientY - drag.y) > 4) {
-        drag.moved = true;
-        canvas.style.cursor = 'grabbing';
+  // PiP window dragging via its header
+  (function () {
+    const header = el('sch-header');
+    let drag = null;
+    header.addEventListener('pointerdown', (e) => {
+      if (!pipMode || e.target.tagName === 'BUTTON') return;
+      const r = schPane.getBoundingClientRect();
+      const c = el('content').getBoundingClientRect();
+      drag = { dx: e.clientX - r.left, dy: e.clientY - r.top, c };
+      header.setPointerCapture(e.pointerId);
+    });
+    header.addEventListener('pointermove', (e) => {
+      if (!drag) return;
+      const x = Math.max(0, Math.min(drag.c.width - 60, e.clientX - drag.c.left - drag.dx));
+      const y = Math.max(0, Math.min(drag.c.height - 30, e.clientY - drag.c.top - drag.dy));
+      schPane.style.left = x + 'px';
+      schPane.style.top = y + 'px';
+      schPane.style.right = 'auto';
+      schPane.style.bottom = 'auto';
+    });
+    header.addEventListener('pointerup', () => { drag = null; });
+  })();
+
+  // ---------- shared view controls (zoom with wheel, pan with any drag, click selects) ----------
+
+  function bindViewControls(cv, r, onClick) {
+    cv.addEventListener('contextmenu', (e) => e.preventDefault());
+    cv.addEventListener('wheel', (e) => {
+      e.preventDefault();
+      const mult = e.deltaMode === 1 ? 16 : 1;
+      const factor = Math.pow(1.0022, -e.deltaY * mult);
+      const rect = cv.getBoundingClientRect();
+      r.zoomAt(e.clientX - rect.left, e.clientY - rect.top, factor);
+      updateStatus(e);
+    }, { passive: false });
+
+    let drag = null;
+    cv.addEventListener('pointerdown', (e) => {
+      drag = { x: e.clientX, y: e.clientY, button: e.button, moved: false };
+      cv.setPointerCapture(e.pointerId);
+      if (e.button !== 0) { cv.style.cursor = 'grabbing'; e.preventDefault(); }
+    });
+    cv.addEventListener('pointermove', (e) => {
+      if (drag) {
+        if (!drag.moved && Math.hypot(e.clientX - drag.x, e.clientY - drag.y) > 4) {
+          drag.moved = true;
+          cv.style.cursor = 'grabbing';
+        }
+        if (drag.moved) {
+          r.pan(e.clientX - drag.x, e.clientY - drag.y);
+          drag.x = e.clientX; drag.y = e.clientY;
+        }
       }
-      if (drag.moved) {
-        renderer.pan(e.clientX - drag.x, e.clientY - drag.y);
-        drag.x = e.clientX; drag.y = e.clientY;
+      if (cv === canvas) updateStatus(e);
+    });
+    cv.addEventListener('pointerup', (e) => {
+      if (!drag) return;
+      const wasClick = drag.button === 0 && !drag.moved;
+      drag = null;
+      cv.style.cursor = '';
+      if (wasClick) {
+        const rect = cv.getBoundingClientRect();
+        const w = r.screenToWorld(e.clientX - rect.left, e.clientY - rect.top);
+        onClick(w);
       }
-    }
-    updateStatus(e);
-  });
+    });
+    cv.addEventListener('pointercancel', () => { drag = null; cv.style.cursor = ''; });
+  }
 
-  canvas.addEventListener('pointerup', (e) => {
-    if (!drag) return;
-    const wasClick = drag.button === 0 && !drag.moved;
-    drag = null;
-    canvas.style.cursor = '';
-    if (wasClick) handleClick(e);
-  });
-
-  canvas.addEventListener('pointercancel', () => {
-    drag = null;
-    canvas.style.cursor = '';
-  });
+  bindViewControls(canvas, renderer, onPcbClick);
+  bindViewControls(schCanvas, schRenderer, onSchClick);
 
   window.addEventListener('keydown', (e) => {
     if (e.target.tagName === 'INPUT') return;
-    if (e.key === 'Escape') {
-      renderer.highlightNet = null;
-      renderer.selectedFp = null;
-      hidePartPanel();
-      renderer.requestRender();
-      updateNetStatus();
-    } else if (e.key === 'f' || e.key === 'F') {
-      renderer.fit();
-    } else if (e.key === 's' || e.key === 'S') {
-      el('btn-single').click();
-    }
+    if (e.key === 'Escape') clearSelection();
+    else if (e.key === 'f' || e.key === 'F') { renderer.fit(); schRenderer.fit(); }
+    else if (e.key === 's' || e.key === 'S') el('btn-single').click();
   });
 
-  // ---------- selection ----------
+  // ---------- cross-probing ----------
 
-  function handleClick(e) {
-    if (!renderer.board) return;
-    const rect = canvas.getBoundingClientRect();
-    const w = renderer.screenToWorld(e.clientX - rect.left, e.clientY - rect.top);
-    const hit = renderer.hitTest(w.x, w.y);
+  // schematic net name -> PCB net name ("TX1" -> "/TX1" or exact)
+  function pcbNetForSchName(name) {
+    if (!renderer.board || !name) return null;
+    if (renderer.board.netNames.has(name)) return name;
+    for (const n of renderer.board.netNames) {
+      if (n.endsWith('/' + name)) return n;
+    }
+    return null;
+  }
 
-    if (!hit) {
-      renderer.highlightNet = null;
-      renderer.selectedFp = null;
-      hidePartPanel();
-      renderer.requestRender();
-      updateNetStatus();
-      return;
-    }
-    if (hit.type === 'pad') {
-      renderer.selectedFp = hit.fp;
-      renderer.highlightNet = hit.net || null;
-      showPartPanel(hit.fp, hit.pad);
-    } else if (hit.type === 'footprint') {
-      renderer.selectedFp = hit.fp;
-      renderer.highlightNet = null;
-      showPartPanel(hit.fp, null);
-    } else { // track / via / zone
-      renderer.selectedFp = null;
-      renderer.highlightNet = hit.net || null;
-      hidePartPanel();
-    }
+  function clearSelection() {
+    renderer.highlightNet = null;
+    renderer.selectedFp = null;
+    schRenderer.clearSelection();
+    hidePartPanel();
     renderer.requestRender();
     updateNetStatus();
   }
+
+  function selectNet(pcbNet, schName, from) {
+    renderer.highlightNet = pcbNet || null;
+    renderer.selectedFp = null;
+    schRenderer.selectedSym = null;
+    schRenderer.highlightNetName(schName || (pcbNet ? netLabel(pcbNet) : null));
+    hidePartPanel();
+    renderer.requestRender();
+    updateNetStatus();
+  }
+
+  function selectPart(fp, sym, pad, from) {
+    renderer.selectedFp = fp || null;
+    schRenderer.selectedSym = sym || null;
+    if (pad && pad.net) {
+      renderer.highlightNet = pad.net;
+      schRenderer.highlightNetName(netLabel(pad.net));
+    } else {
+      renderer.highlightNet = null;
+      schRenderer.highlightNetName(null);
+    }
+    if (fp) showPartPanel(fp, pad || null);
+    else if (sym) showPartPanel({ props: sym.props, lib: sym.props.Footprint || '' }, null);
+    // pan the other pane to the selection
+    if (from === 'pcb' && sym && schVisible) {
+      const bb = sym._bbox;
+      schRenderer.centerOn((bb.minX + bb.maxX) / 2, (bb.minY + bb.maxY) / 2);
+    } else if (from === 'sch' && fp) {
+      renderer.centerOn(fp.x, fp.y);
+    }
+    renderer.requestRender();
+    schRenderer.requestRender();
+    updateNetStatus();
+  }
+
+  function onPcbClick(w) {
+    if (!renderer.board) return;
+    const hit = renderer.hitTest(w.x, w.y);
+    if (!hit) { clearSelection(); return; }
+    if (hit.type === 'pad' || hit.type === 'footprint') {
+      const ref = hit.fp.props.Reference;
+      const sym = schLoaded && ref ? schRenderer.sch.symbols.find((s) => s.props.Reference === ref) || null : null;
+      selectPart(hit.fp, sym, hit.type === 'pad' ? hit.pad : null, 'pcb');
+    } else {
+      selectNet(hit.net, hit.net ? netLabel(hit.net) : null, 'pcb');
+    }
+  }
+
+  function onSchClick(w) {
+    if (!schRenderer.sch) return;
+    const hit = schRenderer.hitTest(w.x, w.y);
+    if (!hit) { clearSelection(); return; }
+    if (hit.type === 'symbol') {
+      const ref = hit.sym.props.Reference;
+      const fp = renderer.board && ref ? renderer.board.footprints.find((f) => f.props.Reference === ref) || null : null;
+      selectPart(fp, hit.sym, null, 'sch');
+    } else { // net
+      schRenderer.selectedSym = null;
+      schRenderer.highlightRoots = hit.root >= 0 ? new Set([hit.root]) : null;
+      // include all islands with the same name
+      if (hit.name) {
+        const roots = schRenderer.netlist.rootsOfName(hit.name);
+        if (roots) schRenderer.highlightRoots = roots;
+      }
+      schRenderer.highlightName = hit.name || null;
+      schRenderer.requestRender();
+      renderer.selectedFp = null;
+      renderer.highlightNet = pcbNetForSchName(hit.name);
+      hidePartPanel();
+      renderer.requestRender();
+      updateNetStatus();
+    }
+  }
+
+  // ---------- part info panel ----------
 
   function esc(s) {
     return String(s).replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
@@ -237,8 +352,8 @@
   renderer.onViewChange = () => updateStatus();
 
   function updateNetStatus() {
-    el('netinfo').textContent = renderer.highlightNet
-      ? `Net: ${renderer.highlightNet}  (Esc to clear)` : '';
+    const net = renderer.highlightNet || schRenderer.highlightName;
+    el('netinfo').textContent = net ? `Net: ${net}  (Esc to clear)` : '';
   }
 
   // ---------- file loading ----------
@@ -263,14 +378,37 @@
     }
   }
 
-  function loadFile(file) {
-    if (!/\.kicad_pcb$/i.test(file.name)) {
-      alert('Please load a .kicad_pcb file (schematics are not supported yet).');
-      return;
+  function loadSchText(text, name) {
+    try {
+      const t0 = performance.now();
+      const sch = parseKicadSch(text);
+      sch.file = name || '';
+      schRenderer.setSchematic(sch);
+      schLoaded = true;
+      btnSch.classList.remove('hidden');
+      setSchVisible(true);
+      dropHint.classList.add('hidden');
+      console.log(`Schematic parsed in ${(performance.now() - t0).toFixed(0)} ms:`,
+        sch.symbols.length, 'symbols,', sch.wires.length, 'wires,', sch.libSymbols.size, 'lib symbols');
+    } catch (err) {
+      console.error(err);
+      alert('Failed to load schematic: ' + err.message);
     }
-    const reader = new FileReader();
-    reader.onload = () => loadText(reader.result, file.name);
-    reader.readAsText(file);
+  }
+
+  function loadFiles(files) {
+    for (const file of files) {
+      const reader = new FileReader();
+      if (/\.kicad_pcb$/i.test(file.name)) {
+        reader.onload = () => loadText(reader.result, file.name);
+      } else if (/\.kicad_sch$/i.test(file.name)) {
+        reader.onload = () => loadSchText(reader.result, file.name);
+      } else {
+        alert(file.name + ': please load .kicad_pcb / .kicad_sch files.');
+        continue;
+      }
+      reader.readAsText(file);
+    }
   }
 
   // drag & drop
@@ -279,19 +417,20 @@
   window.addEventListener('drop', (e) => {
     e.preventDefault();
     dropHint.classList.remove('over');
-    if (e.dataTransfer.files.length) loadFile(e.dataTransfer.files[0]);
+    if (e.dataTransfer.files.length) loadFiles(e.dataTransfer.files);
   });
 
-  // URL parameter: ?url=... (+ optional &fills=0, &single=F.Cu, &net=GND)
+  // URL parameters: ?url=<pcb> &sch=<schematic> (+ fills=0, single=<layer>, net=<name>, layers=a,b)
   const params = new URLSearchParams(location.search);
   const url = params.get('url') || params.get('board');
+  const schUrl = params.get('sch');
+  const fetchText = (u) => fetch(u).then((r) => { if (!r.ok) throw new Error('HTTP ' + r.status); return r.text(); });
   if (url) {
     statusEl.textContent = 'Loading ' + url + ' …';
-    fetch(url)
-      .then((r) => { if (!r.ok) throw new Error('HTTP ' + r.status); return r.text(); })
+    fetchText(url)
       .then((text) => {
         loadText(text, url.split('/').pop());
-        if (params.get('fills') === '0') { renderer.showFills = false; el('chk-fills').checked = false; }
+        if (params.get('fills') === '0') { renderer.showFills = false; el('btn-fills').classList.remove('toggled'); }
         const single = params.get('single');
         if (single && renderer.layerState.has(single)) {
           renderer.activeLayer = single;
@@ -314,11 +453,17 @@
         alert('Could not load ' + url + ': ' + err.message + '\n(Note: the server must allow CORS.)');
       });
   }
+  if (schUrl) {
+    fetchText(schUrl)
+      .then((text) => loadSchText(text, schUrl.split('/').pop()))
+      .catch((err) => alert('Could not load ' + schUrl + ': ' + err.message));
+  }
 
   // resize
   new ResizeObserver(() => renderer.requestRender()).observe(canvas);
+  new ResizeObserver(() => schRenderer.requestRender()).observe(schCanvas);
   renderer.requestRender();
 
   // small embedding/debug API
-  window.kicadViewer = { renderer, loadText, buildLayerPanel };
+  window.kicadViewer = { renderer, schRenderer, loadText, loadSchText, buildLayerPanel };
 })();

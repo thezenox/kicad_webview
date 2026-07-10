@@ -9,37 +9,56 @@
 <body>
   <header id="toolbar">
     <button id="btn-open" title="Open file (.kicad_pcb)">📂 Open</button>
-    <input type="file" id="file-input" accept=".kicad_pcb" hidden>
+    <input type="file" id="file-input" accept=".kicad_pcb,.kicad_sch" multiple hidden>
     <button id="btn-fit" title="Fit view (F)">⛶ Fit</button>
     <button id="btn-single" title="Single layer mode: dim all other layers (S)">◧ Single layer</button>
-    <label class="chk"><input type="checkbox" id="chk-fills" checked> Copper fills</label>
-    <label class="chk"><input type="checkbox" id="chk-labels" checked> Pad/net names</label>
+    <button id="btn-fills" class="toggled" title="Show/hide copper fills (zones)">▦ Copper fills</button>
+    <button id="btn-labels" class="toggled" title="Show/hide pad and net names">🏷 Pad/net names</button>
+    <button id="btn-schematic" class="hidden" title="Show/hide schematic">📜 Schematic</button>
     <span id="board-title"></span>
     <span id="status"></span>
   </header>
 
   <main id="content">
-    <canvas id="view"></canvas>
+    <div id="pcb-pane">
+      <canvas id="view"></canvas>
 
-    <aside id="sidebar">
-      <div class="sidebar-title">Layers</div>
-      <div id="layer-list"></div>
-      <div class="sidebar-hint">
-        Click: active layer · double-click: solo<br>
-        Left click on board: net/part<br>
-        Drag (any button): pan<br>
-        Mouse wheel: zoom
+      <aside id="sidebar">
+        <div class="sidebar-title">Layers</div>
+        <div id="layer-list"></div>
+        <div class="opacity-row" title="Opacity of all layers">
+          <span>Opacity</span>
+          <input type="range" id="alpha-all" min="50" max="100" value="87">
+        </div>
+        <div class="sidebar-hint">
+          Click: active layer (has click priority)<br>
+          Left click: net/part (cross-probes)<br>
+          Drag (any button): pan<br>
+          Mouse wheel: zoom
+        </div>
+      </aside>
+
+      <div id="part-panel"></div>
+
+      <div id="drop-hint">
+        <div class="dh-inner">
+          <h2>KiCad Web Viewer</h2>
+          <p>Drop <b>.kicad_pcb</b> and <b>.kicad_sch</b> files here<br>or load them via 📂 Open</p>
+          <p class="small">Embed fixed files: <code>?url=board.kicad_pcb&amp;sch=board.kicad_sch</code></p>
+        </div>
       </div>
-    </aside>
+    </div>
 
-    <div id="part-panel"></div>
+    <div id="splitter" class="hidden" title="Drag to resize"></div>
 
-    <div id="drop-hint">
-      <div class="dh-inner">
-        <h2>KiCad Web Viewer</h2>
-        <p>Drop a <b>.kicad_pcb</b> file here<br>or load it via 📂 Open</p>
-        <p class="small">Embed fixed files: <code>?url=path/to/board.kicad_pcb</code></p>
+    <div id="sch-pane" class="hidden">
+      <div id="sch-header">
+        <span>Schematic</span>
+        <span class="spacer"></span>
+        <button id="btn-pip" title="Undock (picture in picture)">⧉</button>
+        <button id="btn-sch-close" title="Hide schematic">×</button>
       </div>
+      <canvas id="sch-view"></canvas>
     </div>
   </main>
 
@@ -52,6 +71,8 @@
 <script src="js/sexpr.js"></script>
 <script src="js/kicad_parser.js"></script>
 <script src="js/render.js"></script>
+<script src="js/sch_parser.js"></script>
+<script src="js/sch_render.js"></script>
 <script src="js/main.js"></script>
 </body>
 </html>

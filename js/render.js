@@ -53,13 +53,14 @@ const PANEL_ORDER = [
 // bottom-of-stack drawn first
 function drawOrder(layerNames) {
   const order = [
-    'B.Fab', 'B.CrtYd', 'B.Adhes', 'B.SilkS', 'B.Paste', 'B.Mask',
+    'B.Fab', 'B.CrtYd', 'B.Adhes', 'B.Paste', 'B.Mask',
     'B.Cu',
   ];
   const inner = layerNames.filter((l) => /^In\d+\.Cu$/.test(l)).sort((a, b) => parseInt(b.slice(2)) - parseInt(a.slice(2)));
   order.push(...inner, 'F.Cu', 'F.Mask', 'F.Paste', 'F.Adhes',
-    'F.SilkS', 'F.Fab', 'F.CrtYd',
+    'F.Fab', 'F.CrtYd',
     'Dwgs.User', 'Cmts.User', 'Eco1.User', 'Eco2.User', 'Margin',
+    'B.SilkS', 'F.SilkS', // silkscreen in front, front silk topmost
   );
   for (const l of layerNames) if (!order.includes(l) && l !== 'Edge.Cuts') order.push(l);
   order.push('Edge.Cuts');
@@ -119,9 +120,21 @@ function addOval(path, w, h, m) {
 }
 
 function addPolyPts(path, pts, m) {
+  // Normalize winding (positive shoelace) so overlapping shapes combined in one
+  // Path2D union under the nonzero fill rule instead of cancelling each other
+  // (mirrored back-side pad primitives are stored with inverted winding).
+  let area = 0;
+  for (let i = 0, j = pts.length - 2; i < pts.length; j = i, i += 2) {
+    area += pts[j] * pts[i + 1] - pts[i] * pts[j + 1];
+  }
   const p = new Path2D();
-  p.moveTo(pts[0], pts[1]);
-  for (let i = 2; i < pts.length; i += 2) p.lineTo(pts[i], pts[i + 1]);
+  if (area < 0) {
+    p.moveTo(pts[pts.length - 2], pts[pts.length - 1]);
+    for (let i = pts.length - 4; i >= 0; i -= 2) p.lineTo(pts[i], pts[i + 1]);
+  } else {
+    p.moveTo(pts[0], pts[1]);
+    for (let i = 2; i < pts.length; i += 2) p.lineTo(pts[i], pts[i + 1]);
+  }
   p.closePath();
   if (m) path.addPath(p, m); else path.addPath(p);
 }
@@ -144,9 +157,10 @@ function addPadShape(path, pad, m) {
       break;
     }
     case 'custom': {
-      // anchor
+      // anchor shape (rect or circle)
       const p = new Path2D();
-      if (pad.w > 0) p.arc(0, 0, Math.min(pad.w, pad.h) / 2, 0, Math.PI * 2);
+      if (pad.anchor === 'rect') p.rect(-pad.w / 2, -pad.h / 2, pad.w, pad.h);
+      else if (pad.w > 0) p.arc(0, 0, Math.min(pad.w, pad.h) / 2, 0, Math.PI * 2);
       path.addPath(p, m);
       if (pad.primitives) {
         for (const g of pad.primitives) {
@@ -391,6 +405,8 @@ class Renderer {
     if (!this.board) return;
     const bb = this.board.bbox;
     const cw = this.canvas.clientWidth, ch = this.canvas.clientHeight;
+    if (!cw || !ch) { this._pendingFit = true; return; } // canvas not laid out yet
+    this._pendingFit = false;
     const w = bb.maxX - bb.minX, h = bb.maxY - bb.minY;
     if (w <= 0 || h <= 0) return;
     this.view.scale = Math.min(cw / (w * 1.08), ch / (h * 1.08));
@@ -413,6 +429,12 @@ class Renderer {
 
   pan(dx, dy) {
     this.view.tx += dx; this.view.ty += dy;
+    this.requestRender();
+  }
+
+  centerOn(x, y) {
+    this.view.tx = this.canvas.clientWidth / 2 - x * this.view.scale;
+    this.view.ty = this.canvas.clientHeight / 2 - y * this.view.scale;
     this.requestRender();
   }
 
@@ -441,6 +463,7 @@ class Renderer {
   render() {
     const dpr = window.devicePixelRatio || 1;
     const cw = this.canvas.clientWidth, ch = this.canvas.clientHeight;
+    if (this._pendingFit && cw && ch) { this.fit(); return; }
     const pw = Math.round(cw * dpr), ph = Math.round(ch * dpr);
     if (this.canvas.width !== pw || this.canvas.height !== ph) {
       this.canvas.width = pw; this.canvas.height = ph;
@@ -522,7 +545,7 @@ class Renderer {
     for (const t of texts) {
       if (t.wx < view.x0 - 20 || t.wx > view.x1 + 20 || t.wy < view.y0 - 20 || t.wy > view.y1 + 20) continue;
       const h = t.eff.h || 1;
-      if (h * this.view.scale < 3.5) continue;
+      if (h * this.view.scale < 0.8) continue;
       // KiCad renders text WYSIWYG: stored angle + mirror, justification in the
       // text's local frame, multi-line with ~1.61x line pitch (trailing empty
       // lines count for alignment, matching KiCad).
@@ -709,9 +732,26 @@ class Renderer {
   }
 
   hitTest(wx, wy) {
+    // the active layer gets priority: a wire on the selected layer wins over
+    // a pad on another layer behind it
+    const st = this.layerState.get(this.activeLayer);
+    if (st && st.visible) {
+      const hit = this.hitTestPass(wx, wy, this.activeLayer);
+      if (hit) return hit;
+    }
+    return this.hitTestPass(wx, wy, null);
+  }
+
+  // only: restrict matches to this layer (null = any visible layer)
+  hitTestPass(wx, wy, only) {
     const tol = 4 / this.view.scale;
     const b = this.board;
     if (!b) return null;
+
+    const padOk = (pad) => only
+      ? pad.layers.includes(only)
+      : pad.layers.some((l) => this.visibleCu(l) || /Mask|Paste/.test(l) && this.layerState.get(l) && this.layerState.get(l).visible);
+    const cuOk = (layer) => only ? layer === only : this.visibleCu(layer) && this.effAlpha(layer) > 0.05;
 
     // pads first
     for (const fp of b.footprints) {
@@ -719,7 +759,7 @@ class Renderer {
       const bb = fp.bbox, slop = 1.5;
       if (local.x < bb.minX - slop || local.x > bb.maxX + slop || local.y < bb.minY - slop || local.y > bb.maxY + slop) continue;
       for (const pad of fp.pads) {
-        if (!pad.layers.some((l) => this.visibleCu(l) || /Mask|Paste/.test(l) && this.layerState.get(l) && this.layerState.get(l).visible)) continue;
+        if (!padOk(pad)) continue;
         const c = fpToWorld(fp, pad.x, pad.y);
         const a = pad.rot * DEG2RAD;
         const dx = wx - c.x, dy = wy - c.y;
@@ -737,33 +777,36 @@ class Renderer {
     // vias
     for (const v of b.vias) {
       if (Math.hypot(wx - v.x, wy - v.y) <= v.size / 2 + tol / 2) {
-        if (v.layers.some((l) => this.visibleCu(l)) || this.copperSpan(v.layers).some((l) => this.visibleCu(l)))
+        const span = this.copperSpan(v.layers);
+        if (only ? span.includes(only) : span.some((l) => this.visibleCu(l)))
           return { type: 'via', via: v, net: v.net };
       }
     }
     // tracks
     let best = null, bestD = Infinity;
     for (const t of b.tracks) {
-      if (!this.visibleCu(t.layer) || this.effAlpha(t.layer) <= 0.05) continue;
+      if (!cuOk(t.layer)) continue;
       const d = distToSegment(wx, wy, t.x1, t.y1, t.x2, t.y2);
       if (d <= t.width / 2 + tol && d < bestD) { bestD = d; best = { type: 'track', track: t, net: t.net }; }
     }
     if (best) return best;
     for (const a of b.trackArcs) {
-      if (!this.visibleCu(a.layer)) continue;
+      if (!cuOk(a.layer)) continue;
       for (let i = 2; i < a.pts.length; i += 2) {
         const d = distToSegment(wx, wy, a.pts[i - 2], a.pts[i - 1], a.pts[i], a.pts[i + 1]);
         if (d <= a.width / 2 + tol) return { type: 'track', track: a, net: a.net };
       }
     }
-    // footprint body
-    for (const fp of b.footprints) {
-      const st = this.layerState.get(fp.layer);
-      if (st && !st.visible) continue;
-      const local = this.worldToFpLocal(fp, wx, wy);
-      const bb = fp.bbox;
-      if (local.x >= bb.minX && local.x <= bb.maxX && local.y >= bb.minY && local.y <= bb.maxY)
-        return { type: 'footprint', fp, net: null };
+    // footprint body (unrestricted pass only)
+    if (!only) {
+      for (const fp of b.footprints) {
+        const st = this.layerState.get(fp.layer);
+        if (st && !st.visible) continue;
+        const local = this.worldToFpLocal(fp, wx, wy);
+        const bb = fp.bbox;
+        if (local.x >= bb.minX && local.x <= bb.maxX && local.y >= bb.minY && local.y <= bb.maxY)
+          return { type: 'footprint', fp, net: null };
+      }
     }
     // zones (fills visible only)
     if (this.showFills) {
@@ -771,7 +814,7 @@ class Renderer {
       for (const z of b.zones) {
         if (!z.net) continue;
         for (const f of z.fills) {
-          if (!this.visibleCu(f.layer) || this.effAlpha(f.layer) <= 0.05) continue;
+          if (only ? f.layer !== only : !(this.visibleCu(f.layer) && this.effAlpha(f.layer) > 0.05)) continue;
           const p = new Path2D();
           addPolyPts(p, f.pts, null);
           if (sc.isPointInPath(p, wx, wy)) return { type: 'zone', zone: z, net: z.net };
