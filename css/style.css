@@ -1,4 +1,6 @@
-:root {
+/* Rendered inside the <kicad-viewer> shadow root. */
+
+.kv-root {
   --bg: #101a2b;
   --panel: #1a2233;
   --panel2: #202a3e;
@@ -6,20 +8,86 @@
   --text: #d8dee9;
   --muted: #8a94a8;
   --accent: #4d9fec;
+  --strong: #fff;
+  --error: #ff8a80;
+  --scroll-thumb: #46536d;
+  --scroll-thumb-hover: #5d6c8a;
+  color-scheme: dark;
+}
+
+.kv-root[data-theme="light"] {
+  --bg: #e8ecf2;
+  --panel: #ffffff;
+  --panel2: #eef1f6;
+  --border: #cdd5e0;
+  --text: #0f172a;
+  --muted: #566176;
+  --accent: #2563eb;
+  --strong: #000;
+  --error: #b3261e;
+  --scroll-thumb: #b3bcc9;
+  --scroll-thumb-hover: #929dae;
+  color-scheme: light;
 }
 
 * { box-sizing: border-box; }
 
-html, body {
-  margin: 0;
+.kv-root {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  width: 100%;
   height: 100%;
+  overflow: hidden;
   background: var(--bg);
   color: var(--text);
   font: 13px/1.4 system-ui, sans-serif;
-  overflow: hidden;
+  text-align: left;
+  outline: none;
+  container-type: inline-size;
 }
 
-body { display: flex; flex-direction: column; }
+/* Beats the browser's popover defaults (auto margin, fit-content size, border). */
+.kv-root.fullscreen {
+  position: fixed;
+  inset: 0;
+  width: auto;
+  height: auto;
+  max-width: none;
+  max-height: none;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  z-index: 2147483000;
+}
+
+.kv-root button:focus-visible,
+.kv-root input:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
+}
+
+/* Layer list and part panel: thin scrollbars in the page's scheme. */
+#layer-list,
+#part-panel {
+  overscroll-behavior: contain;
+  scrollbar-width: thin;
+  scrollbar-color: var(--scroll-thumb) transparent;
+}
+#layer-list:hover,
+#part-panel:hover { scrollbar-color: var(--scroll-thumb-hover) transparent; }
+
+@supports not (scrollbar-color: auto) {
+  #layer-list::-webkit-scrollbar,
+  #part-panel::-webkit-scrollbar { width: 8px; }
+  #layer-list::-webkit-scrollbar-thumb,
+  #part-panel::-webkit-scrollbar-thumb {
+    background: var(--scroll-thumb);
+    border-radius: 4px;
+    border: 2px solid transparent;
+    background-clip: content-box;
+  }
+}
 
 /* ---------- toolbar ---------- */
 
@@ -34,6 +102,10 @@ body { display: flex; flex-direction: column; }
 }
 
 #toolbar button {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex: 0 0 auto;
   background: var(--panel2);
   color: var(--text);
   border: 1px solid var(--border);
@@ -41,7 +113,9 @@ body { display: flex; flex-direction: column; }
   padding: 5px 10px;
   cursor: pointer;
   font: inherit;
+  white-space: nowrap;
 }
+#toolbar button svg { width: 15px; height: 15px; flex: 0 0 auto; }
 #toolbar button:hover { border-color: var(--accent); }
 #toolbar button.toggled {
   background: var(--accent);
@@ -49,18 +123,36 @@ body { display: flex; flex-direction: column; }
   color: #fff;
 }
 
+#board-title {
+  flex: 1 1 0;
+  min-width: 0;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  text-align: right;
+  color: var(--muted);
+  font-weight: 600;
+}
 
-#board-title { margin-left: auto; color: var(--muted); font-weight: 600; }
-#status { color: var(--accent); }
-
+/* Icons only once the labels no longer fit. */
+@container (max-width: 900px) {
+  #toolbar .lbl { display: none; }
+  #toolbar button { padding: 5px 8px; }
+}
+@container (max-width: 480px) {
+  #toolbar { gap: 4px; padding: 6px; }
+  #board-title { display: none; }
+  #btn-fullscreen { margin-left: auto; }
+}
 /* ---------- main area ---------- */
 
 #content { position: relative; flex: 1 1 auto; display: flex; min-height: 0; }
 
 #pcb-pane {
   position: relative;
-  flex: 1 1 auto;
+  flex: 1 1 0;
   min-width: 120px;
+  min-height: 0;
   display: flex;
 }
 
@@ -114,7 +206,7 @@ body { display: flex; flex-direction: column; }
   cursor: pointer;
   padding: 0 4px;
 }
-#sch-header button:hover { color: #fff; }
+#sch-header button:hover { color: var(--strong); }
 
 #sch-pane.pip {
   position: absolute;
@@ -132,6 +224,12 @@ body { display: flex; flex-direction: column; }
   box-shadow: 0 6px 24px rgba(0,0,0,0.5);
 }
 #sch-pane.pip #sch-header { cursor: move; }
+
+.sch-only #sch-pane {
+  flex: 1 1 0;
+  border-left: 0;
+}
+.sch-only #sch-header { display: none; }
 
 /* ---------- sidebar / layers ---------- */
 
@@ -156,7 +254,7 @@ body { display: flex; flex-direction: column; }
   border-bottom: 1px solid var(--border);
 }
 
-#layer-list { overflow-y: auto; }
+#layer-list { flex: 0 1 auto; min-height: 0; overflow-y: auto; }
 
 .layer-row {
   display: flex;
@@ -191,7 +289,7 @@ body { display: flex; flex-direction: column; }
   width: 14px; height: 14px;
   flex: 0 0 auto;
   border-radius: 3px;
-  border: 1px solid rgba(255,255,255,0.25);
+  border: 1px solid var(--border);
 }
 
 .lname {
@@ -260,6 +358,7 @@ body { display: flex; flex-direction: column; }
   border-radius: 8px;
   padding: 10px 12px;
   display: none;
+  z-index: 25;
   backdrop-filter: blur(3px);
 }
 #part-panel.show { display: block; }
@@ -270,7 +369,7 @@ body { display: flex; flex-direction: column; }
   background: none; border: none; color: var(--muted);
   font-size: 18px; cursor: pointer; padding: 0 2px;
 }
-#pp-close:hover { color: #fff; }
+#pp-close:hover { color: var(--strong); }
 
 #part-panel table { border-collapse: collapse; width: 100%; }
 #part-panel td { padding: 2px 6px 2px 0; vertical-align: top; word-break: break-word; }
@@ -303,17 +402,26 @@ body { display: flex; flex-direction: column; }
   background: color-mix(in srgb, var(--panel) 70%, transparent);
 }
 .dh-inner h2 { margin: 0 0 8px; color: var(--text); }
-.dh-inner button {
-  background: var(--accent);
-  color: #fff;
-  border: none;
-  border-radius: 6px;
-  padding: 8px 16px;
-  font: inherit;
-  cursor: pointer;
-}
 .dh-inner .small { font-size: 11px; }
 .dh-inner code { background: var(--panel2); padding: 1px 5px; border-radius: 4px; }
+
+/* ---------- loading / error message ---------- */
+
+#message {
+  position: absolute;
+  left: 50%;
+  top: 50%;
+  transform: translate(-50%, -50%);
+  max-width: min(90%, 520px);
+  padding: 10px 16px;
+  background: var(--panel);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  color: var(--muted);
+  white-space: pre-line;
+  z-index: 30;
+}
+#message.error { color: var(--error); }
 
 /* ---------- status bar ---------- */
 
@@ -328,5 +436,7 @@ body { display: flex; flex-direction: column; }
   font-size: 12px;
   flex: 0 0 auto;
   min-height: 22px;
+  white-space: nowrap;
+  overflow: hidden;
 }
 #netinfo { color: var(--accent); }

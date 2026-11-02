@@ -1,6 +1,6 @@
 // Canvas renderer: each layer is drawn to its own offscreen canvas and
 // composited with per-layer alpha (like KiCad's appearance panel).
-'use strict';
+import { DEG2RAD } from './kicad_parser.js?v=20261102';
 
 const LAYER_COLORS = {
   'F.Cu': '#c83434', 'B.Cu': '#4d7fc4',
@@ -20,7 +20,7 @@ const VIA_COLOR = '#ecd185';
 const THT_COLOR = '#e0c568';
 const BG_COLOR = '#101a2b';
 
-function layerColor(name) {
+export function layerColor(name) {
   if (LAYER_COLORS[name]) return LAYER_COLORS[name];
   if (/^In\d+\.Cu$/.test(name)) {
     const i = parseInt(name.slice(2)) % 6;
@@ -31,7 +31,7 @@ function layerColor(name) {
 }
 
 // display name of a net: strip hierarchical sheet path ("/sheet/NET" -> "NET")
-function netLabel(net) {
+export function netLabel(net) {
   const i = net.lastIndexOf('/');
   return i >= 0 ? net.slice(i + 1) : net;
 }
@@ -207,7 +207,7 @@ class LayerCache {
   ensure(prop) { if (!this[prop]) this[prop] = new Path2D(); return this[prop]; }
 }
 
-class Renderer {
+export class Renderer {
   constructor(canvas) {
     this.canvas = canvas;
     this.ctx = canvas.getContext('2d');
@@ -403,6 +403,7 @@ class Renderer {
 
   fit() {
     if (!this.board) return;
+    this.userMoved = false;
     const bb = this.board.bbox;
     const cw = this.canvas.clientWidth, ch = this.canvas.clientHeight;
     if (!cw || !ch) { this._pendingFit = true; return; } // canvas not laid out yet
@@ -415,11 +416,25 @@ class Renderer {
     this.requestRender();
   }
 
+  // Keeps a fitted view fitted; a view the user moved keeps its center.
+  handleResize() {
+    const cw = this.canvas.clientWidth, ch = this.canvas.clientHeight;
+    if (!cw || !ch) return;
+    if (!this.userMoved || this._pendingFit) this.fit();
+    else if (this._lastW) {
+      this.view.tx += (cw - this._lastW) / 2;
+      this.view.ty += (ch - this._lastH) / 2;
+    }
+    this._lastW = cw; this._lastH = ch;
+    this.render(); // before paint, so the stretched old bitmap is never shown
+  }
+
   screenToWorld(px, py) {
     return { x: (px - this.view.tx) / this.view.scale, y: (py - this.view.ty) / this.view.scale };
   }
 
   zoomAt(px, py, factor) {
+    this.userMoved = true;
     const w = this.screenToWorld(px, py);
     this.view.scale = Math.min(5000, Math.max(0.05, this.view.scale * factor));
     this.view.tx = px - w.x * this.view.scale;
@@ -428,11 +443,13 @@ class Renderer {
   }
 
   pan(dx, dy) {
+    this.userMoved = true;
     this.view.tx += dx; this.view.ty += dy;
     this.requestRender();
   }
 
   centerOn(x, y) {
+    this.userMoved = true;
     this.view.tx = this.canvas.clientWidth / 2 - x * this.view.scale;
     this.view.ty = this.canvas.clientHeight / 2 - y * this.view.scale;
     this.requestRender();
@@ -461,9 +478,11 @@ class Renderer {
   }
 
   render() {
+    if (this._raf) { cancelAnimationFrame(this._raf); this._raf = 0; }
     const dpr = window.devicePixelRatio || 1;
     const cw = this.canvas.clientWidth, ch = this.canvas.clientHeight;
-    if (this._pendingFit && cw && ch) { this.fit(); return; }
+    if (!cw || !ch) return; // drawImage throws on a zero-sized layer canvas
+    if (this._pendingFit) { this.fit(); return; }
     const pw = Math.round(cw * dpr), ph = Math.round(ch * dpr);
     if (this.canvas.width !== pw || this.canvas.height !== ph) {
       this.canvas.width = pw; this.canvas.height = ph;
@@ -831,7 +850,7 @@ class Renderer {
   }
 }
 
-function distToSegment(px, py, x1, y1, x2, y2) {
+export function distToSegment(px, py, x1, y1, x2, y2) {
   const dx = x2 - x1, dy = y2 - y1;
   const l2 = dx * dx + dy * dy;
   let t = l2 ? ((px - x1) * dx + (py - y1) * dy) / l2 : 0;

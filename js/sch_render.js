@@ -1,5 +1,7 @@
 // Canvas renderer for KiCad schematics, styled after eeschema's classic theme.
-'use strict';
+import { DEG2RAD } from './kicad_parser.js?v=20261102';
+import { distToSegment } from './render.js?v=20261102';
+import { buildSchNetlist } from './sch_parser.js?v=20261102';
 
 const SCH_COLORS = {
   bg: 'rgb(245,244,239)',
@@ -63,7 +65,7 @@ function schStripMarkup(s) {
   return String(s).replace(/[~_^]\{([^}]*)\}/g, '$1');
 }
 
-class SchRenderer {
+export class SchRenderer {
   constructor(canvas) {
     this.canvas = canvas;
     this.ctx = canvas.getContext('2d');
@@ -127,6 +129,8 @@ class SchRenderer {
   // ---------- view ----------
 
   fit() {
+    if (!this.sch) return;
+    this.userMoved = false;
     const cw = this.canvas.clientWidth, ch = this.canvas.clientHeight;
     if (!cw || !ch) { this._pendingFit = true; return; }
     this._pendingFit = false;
@@ -136,11 +140,25 @@ class SchRenderer {
     this.requestRender();
   }
 
+  // Keeps a fitted view fitted; a view the user moved keeps its center.
+  handleResize() {
+    const cw = this.canvas.clientWidth, ch = this.canvas.clientHeight;
+    if (!cw || !ch) return;
+    if (!this.userMoved || this._pendingFit) this.fit();
+    else if (this._lastW) {
+      this.view.tx += (cw - this._lastW) / 2;
+      this.view.ty += (ch - this._lastH) / 2;
+    }
+    this._lastW = cw; this._lastH = ch;
+    this.render(); // before paint, so the stretched old bitmap is never shown
+  }
+
   screenToWorld(px, py) {
     return { x: (px - this.view.tx) / this.view.scale, y: (py - this.view.ty) / this.view.scale };
   }
 
   zoomAt(px, py, factor) {
+    this.userMoved = true;
     const w = this.screenToWorld(px, py);
     this.view.scale = Math.min(2000, Math.max(0.1, this.view.scale * factor));
     this.view.tx = px - w.x * this.view.scale;
@@ -148,9 +166,10 @@ class SchRenderer {
     this.requestRender();
   }
 
-  pan(dx, dy) { this.view.tx += dx; this.view.ty += dy; this.requestRender(); }
+  pan(dx, dy) { this.userMoved = true; this.view.tx += dx; this.view.ty += dy; this.requestRender(); }
 
   centerOn(x, y) {
+    this.userMoved = true;
     this.view.tx = this.canvas.clientWidth / 2 - x * this.view.scale;
     this.view.ty = this.canvas.clientHeight / 2 - y * this.view.scale;
     this.requestRender();
@@ -164,9 +183,11 @@ class SchRenderer {
   // ---------- rendering ----------
 
   render() {
+    if (this._raf) { cancelAnimationFrame(this._raf); this._raf = 0; }
     const dpr = window.devicePixelRatio || 1;
     const cw = this.canvas.clientWidth, ch = this.canvas.clientHeight;
-    if (this._pendingFit && cw && ch) { this.fit(); return; }
+    if (!cw || !ch) return;
+    if (this._pendingFit) { this.fit(); return; }
     const pw = Math.round(cw * dpr), ph = Math.round(ch * dpr);
     if (this.canvas.width !== pw || this.canvas.height !== ph) { this.canvas.width = pw; this.canvas.height = ph; }
     const ctx = this.ctx;

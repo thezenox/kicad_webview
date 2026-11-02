@@ -1,6 +1,7 @@
 // Parses a .kicad_sch s-expression tree into a render-friendly model.
-// Reuses helpers from kicad_parser.js (sxChild, parseAt, parseTextEffects, flattenArc, ...).
-'use strict';
+import { parseSExpr, sxChild, sxChildren, sxValue, sxHasAtom } from './sexpr.js?v=20261102';
+import { parseAt, parseXY, parsePts, parseTextEffects, flattenArc } from './kicad_parser.js?v=20261102';
+import { distToSegment } from './render.js?v=20261102';
 
 function schParseFillType(node) {
   const f = sxChild(node, 'fill');
@@ -130,7 +131,7 @@ function schParseLabel(node, kind) {
   };
 }
 
-function parseKicadSch(text) {
+export function parseKicadSch(text) {
   const root = parseSExpr(text);
   if (root[0] !== 'kicad_sch') throw new Error('Not a .kicad_sch file (root: ' + root[0] + ')');
   const sch = {
@@ -235,7 +236,7 @@ function parseKicadSch(text) {
 
 // Union-find over wire endpoints + label/junction/power-pin attachment points.
 // Points lying in the middle of a wire segment are merged with that segment.
-function buildSchNetlist(sch, symWorldPin) {
+export function buildSchNetlist(sch, symWorldPin) {
   const key = (x, y) => Math.round(x * 100) + ',' + Math.round(y * 100);
   const ids = new Map();
   const parent = [];

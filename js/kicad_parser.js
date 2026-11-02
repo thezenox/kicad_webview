@@ -1,16 +1,16 @@
 // Parses a .kicad_pcb s-expression tree into a render-friendly board model.
 // Supports KiCad 6..10 files (nets referenced by id or by name).
-'use strict';
+import { parseSExpr, sxChild, sxChildren, sxValue, sxHasAtom } from './sexpr.js?v=20261102';
 
-const DEG2RAD = Math.PI / 180;
+export const DEG2RAD = Math.PI / 180;
 
-function parseAt(node) {
+export function parseAt(node) {
   const at = sxChild(node, 'at');
   if (!at) return { x: 0, y: 0, rot: 0 };
   return { x: at[1] || 0, y: at[2] || 0, rot: typeof at[3] === 'number' ? at[3] : 0 };
 }
 
-function parseXY(node, key) {
+export function parseXY(node, key) {
   const c = sxChild(node, key);
   return c ? { x: c[1], y: c[2] } : null;
 }
@@ -34,7 +34,7 @@ function parseFill(node) {
 
 // Flatten an arc given by 3 points into a polyline (appended to out).
 // Includes the end point, not the start point.
-function flattenArc(sx, sy, mx, my, ex, ey, out) {
+export function flattenArc(sx, sy, mx, my, ex, ey, out) {
   // circumcenter
   const ax = sx, ay = sy, bx = mx, by = my, cx = ex, cy = ey;
   const d = 2 * (ax * (by - cy) + bx * (cy - ay) + cx * (ay - by));
@@ -60,7 +60,7 @@ function flattenArc(sx, sy, mx, my, ex, ey, out) {
 }
 
 // (pts (xy ..) (xy ..) (arc (start..)(mid..)(end..)) ...) -> flat [x,y,...]
-function parsePts(ptsNode) {
+export function parsePts(ptsNode) {
   const out = [];
   if (!ptsNode) return out;
   for (let k = 1; k < ptsNode.length; k++) {
@@ -76,7 +76,7 @@ function parsePts(ptsNode) {
   return out;
 }
 
-function parseTextEffects(node) {
+export function parseTextEffects(node) {
   const fx = sxChild(node, 'effects');
   const eff = { w: 1, h: 1, thickness: 0.15, halign: 'center', valign: 'center', mirror: false, hide: false, bold: false, italic: false };
   if (fx) {
@@ -109,6 +109,7 @@ class KicadBoard {
     this.netByIdx = new Map(); // id -> name (older formats)
     this.netNames = new Set();
     this.footprints = [];
+    this.offBoardFootprints = []; // parked next to the outline, not drawn
     this.tracks = [];          // {x1,y1,x2,y2,width,layer,net}
     this.trackArcs = [];       // {pts:[..flattened], width, layer, net}
     this.vias = [];            // {x,y,size,drill,layers:[from,to],net}
@@ -333,9 +334,9 @@ function parseFootprint(node, board) {
   return fp;
 }
 
-function parseKicadPcb(text) {
+export function parseKicadPcb(text) {
   const root = parseSExpr(text);
-  if (root[0] !== 'kicad_pcb') throw new Error('Keine .kicad_pcb Datei (Wurzel: ' + root[0] + ')');
+  if (root[0] !== 'kicad_pcb') throw new Error('Not a .kicad_pcb file (root: ' + root[0] + ')');
   const board = new KicadBoard();
 
   const layersNode = sxChild(root, 'layers');
@@ -437,12 +438,14 @@ function parseKicadPcb(text) {
     }
   }
 
+  board.bbox = computeBoardBBox(board);
+  splitOffBoardFootprints(board);
+
   for (const fp of board.footprints) {
     for (const p of fp.pads) if (p.net) board.netNames.add(p.net);
   }
   for (const t of board.tracks) if (t.net) board.netNames.add(t.net);
 
-  board.bbox = computeBoardBBox(board);
   return board;
 }
 
@@ -476,5 +479,32 @@ function computeBoardBBox(board) {
     for (const fp of board.footprints) acc(fp.x, fp.y);
   }
   if (minX === Infinity) { minX = minY = 0; maxX = maxY = 100; }
+  board.hasOutline = found;
   return { minX, minY, maxX, maxY };
+}
+
+// Parts that overhang the edge (connectors, antennas) overlap the outline and stay.
+function splitOffBoardFootprints(board) {
+  if (!board.hasOutline) return;
+  const b = board.bbox;
+  const onBoard = [];
+  for (const fp of board.footprints) {
+    const w = footprintWorldBBox(fp);
+    const overlaps = w.maxX > b.minX && w.minX < b.maxX && w.maxY > b.minY && w.minY < b.maxY;
+    (overlaps ? onBoard : board.offBoardFootprints).push(fp);
+  }
+  board.footprints = onBoard;
+}
+
+function footprintWorldBBox(fp) {
+  const a = -fp.rot * DEG2RAD;
+  const c = Math.cos(a), s = Math.sin(a);
+  const { minX, minY, maxX, maxY } = fp.bbox;
+  const out = { minX: Infinity, minY: Infinity, maxX: -Infinity, maxY: -Infinity };
+  for (const [x, y] of [[minX, minY], [maxX, minY], [maxX, maxY], [minX, maxY]]) {
+    const wx = fp.x + c * x - s * y, wy = fp.y + s * x + c * y;
+    out.minX = Math.min(out.minX, wx); out.maxX = Math.max(out.maxX, wx);
+    out.minY = Math.min(out.minY, wy); out.maxY = Math.max(out.maxY, wy);
+  }
+  return out;
 }

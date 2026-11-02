@@ -1,10 +1,9 @@
 // Minimal, fast s-expression parser for KiCad files.
 // Returns nested arrays. Atoms are numbers when purely numeric, otherwise strings.
-'use strict';
 
 const NUM_RE = /^[-+]?([0-9]+\.?[0-9]*|\.[0-9]+)([eE][-+]?[0-9]+)?$/;
 
-function parseSExpr(text) {
+export function parseSExpr(text) {
   let i = 0;
   const n = text.length;
 
@@ -74,7 +73,7 @@ function parseSExpr(text) {
 // --- helpers to navigate parsed trees ---
 
 // first child list whose head === key
-function sxChild(node, key) {
+export function sxChild(node, key) {
   for (let k = 1; k < node.length; k++) {
     const c = node[k];
     if (Array.isArray(c) && c[0] === key) return c;
@@ -83,7 +82,7 @@ function sxChild(node, key) {
 }
 
 // all child lists whose head === key
-function sxChildren(node, key) {
+export function sxChildren(node, key) {
   const out = [];
   for (let k = 1; k < node.length; k++) {
     const c = node[k];
@@ -93,13 +92,13 @@ function sxChildren(node, key) {
 }
 
 // scalar value: (key value) -> value
-function sxValue(node, key, dflt = null) {
+export function sxValue(node, key, dflt = null) {
   const c = sxChild(node, key);
   return c ? c[1] : dflt;
 }
 
 // does node contain bare atom token? e.g. (fill yes) / (justify left mirror)
-function sxHasAtom(node, atom) {
+export function sxHasAtom(node, atom) {
   if (!node) return false;
   for (let k = 1; k < node.length; k++) if (node[k] === atom) return true;
   return false;
